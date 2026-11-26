@@ -103,25 +103,26 @@ docker compose up --build
 
 Build de producción usa `environment.prod.ts` (rutas relativas `/books` y `/auth/...`).
 
-## Flujo de autenticación (opción 2B) — solo local
+## Flujo de autenticación (opción 2B)
 
-1. El usuario inicia sesión en el front → `POST http://localhost:8081/auth/login`.
+1. El usuario inicia sesión en el front → `POST /auth/login` (local: `http://localhost:8081/auth/login`; en EC2 Nginx proxya a `ms-usuarios`).
 2. Se guarda el JWT en `localStorage`.
 3. El interceptor agrega `Authorization: Bearer <token>` a las peticiones.
 4. `library` valida el token con el **mismo** `jwt.secret` que `ms-usuarios`.
 5. `GET` de libros no exige token; `POST` / `PUT` / `DELETE` sí (401 sin token).
 
-En AWS **no** se despliega `ms-usuarios`: la demo pública es el listado (`GET /books`).
+En AWS se despliega una **segunda copia** del contenedor `ms-usuarios` en la EC2 de Library (`:8081` local). Tertulia mantiene la suya; no se modifica su stack.
 
 ## Despliegue AWS Academy (EC2) — playbook
 
 Misma idea que el manual del profesor: una EC2 con Nginx en el host, contenedores Docker
-(`library` en `:8080`, `library-ng` en `:4000`) y despliegue por **Systems Manager** desde GitHub Actions.
+(`library` en `:8080`, `ms-usuarios` en `:8081`, `library-ng` en `:4000`) y despliegue por **Systems Manager** desde GitHub Actions.
 Wallet Oracle en **S3**; credenciales en **Secrets Manager**.
 
 Plantilla: [`ec2/library-ec2-stack.yml`](ec2/library-ec2-stack.yml).  
 Workflow de este repo: [`.github/workflows/publish-ecr.yml`](.github/workflows/publish-ecr.yml).  
-API: repo `library` → workflow **Test, publish and deploy API to EC2**.
+API: repo `library` → workflow **Test, publish and deploy API to EC2**.  
+Auth: repo `ms-usuarios` → job opcional **Deploy ms-usuarios to Library EC2** (variables `LIBRARY_*`).
 
 ### 1. Secreto Oracle
 
@@ -132,6 +133,7 @@ En Secrets Manager (misma región, ej. `us-east-1`), secreto tipo key/value:
 | `DB_URL` | Alias TNS (ej. `tg243br3udtanbr0_tp`) |
 | `DB_USERNAME` | Usuario del esquema |
 | `DB_PASSWORD` | Contraseña |
+| `JWT_SECRET` | Opcional; si falta, API y `ms-usuarios` usan el mismo default |
 
 Anotá el **ARN** completo.
 
@@ -180,12 +182,33 @@ En **ambos** repos (`library` y `library-ng`) → Settings → Secrets and varia
 | `ORACLE_WALLET_S3_BUCKET` | `WalletBucketName` |
 | `ORACLE_WALLET_S3_KEY` | `WalletObjectKey` |
 
-### 5. Desplegar (API primero, luego front)
+**En `ms-usuarios` (segunda copia en Library; no cambia Tertulia):**
+
+| Variable | Valor |
+|----------|--------|
+| `LIBRARY_EC2_INSTANCE_ID` | Mismo `InstanceId` del stack Library |
+| `LIBRARY_ORACLE_CREDENTIALS_SECRET_ARN` | Mismo ARN que usa `library` |
+| `LIBRARY_ORACLE_WALLET_S3_BUCKET` | Mismo bucket que `library` |
+| `LIBRARY_ORACLE_WALLET_S3_KEY` | Misma clave que `library` |
+
+Si `LIBRARY_EC2_INSTANCE_ID` está vacío, el job de Library se omite y solo se despliega a Tertulia.
+
+### 5. Desplegar (API → auth → front)
 
 1. Repo **library** → Actions → **Test, publish and deploy API to EC2** → rama `prepare-ecr-ecs` o `main`.
 2. Smoke: `http://IP/books` → JSON array.
-3. Repo **library-ng** → Actions → **Publish and deploy frontend to EC2**.
-4. Abrí `WebsiteUrl` (`http://IP/`). El host Nginx enruta `/books` → API y `/` → front.
+3. Repo **ms-usuarios** → Actions → **Test, publish and deploy ms-usuarios to EC2** (con las variables `LIBRARY_*` seteadas).
+4. Smoke auth: `http://IP/auth/login` (405/401/403 o POST con body válido).
+5. Repo **library-ng** → Actions → **Publish and deploy frontend to EC2**.
+6. Abrí `WebsiteUrl` (`http://IP/`). Nginx enruta `/` → front, `/books` → API, `/auth/` → `ms-usuarios`.
+
+**EC2 ya existente:** UserData no se re-ejecuta. Antes del paso 3, aplicá el parche Nginx por SSM/SSH:
+
+```bash
+sudo bash ec2/patch-nginx-auth.sh
+```
+
+(el script está en este repo: [`ec2/patch-nginx-auth.sh`](ec2/patch-nginx-auth.sh); subilo a la instancia o pegá su contenido).
 
 Si reiniciás la EC2 sin Elastic IP, la IP pública puede cambiar: actualizá desde la consola EC2 o el último deploy.
 
@@ -195,6 +218,7 @@ Si reiniciás la EC2 sin Elastic IP, la IP pública puede cambiar: actualizá de
 |---------|-------------|
 | `NoCredentials` / perfil CLI | Usá `--profile fullstack3` (o el tuyo); las credenciales no están en `default` |
 | Deploy-ec2 falla por `EC2_INSTANCE_ID` | Stack creado + variable seteada en el repo correcto |
+| Login 502 / `/auth/` no responde | Contenedor `ms-usuarios` en Library + parche Nginx (`patch-nginx-auth.sh`) |
 | Wallet / Oracle | Bucket, clave, ZIP con `tnsnames.ora` en la raíz, alias = `DB_URL`, red Oracle |
 | Instancia no Online en SSM | Perfil `LabInstanceProfile`, salida a Internet, agente SSM |
 | Secrets expirados | Renová los tres en **ambos** repos |
