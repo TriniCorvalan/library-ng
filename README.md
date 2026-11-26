@@ -122,7 +122,7 @@ Wallet Oracle en **S3**; credenciales en **Secrets Manager**.
 Plantilla: [`ec2/library-ec2-stack.yml`](ec2/library-ec2-stack.yml).  
 Workflow de este repo: [`.github/workflows/publish-ecr.yml`](.github/workflows/publish-ecr.yml).  
 API: repo `library` → workflow **Test, publish and deploy API to EC2**.  
-Auth: repo `ms-usuarios` → job opcional **Deploy ms-usuarios to Library EC2** (variables `LIBRARY_*`).
+Auth: repo `ms-usuarios` → job opcional **Deploy ms-usuarios to Library EC2** (`LIBRARY_EC2_INSTANCE_ID`; reutiliza `ORACLE_*`).
 
 ### 1. Secreto Oracle
 
@@ -186,18 +186,15 @@ En **ambos** repos (`library` y `library-ng`) → Settings → Secrets and varia
 
 | Variable | Valor |
 |----------|--------|
-| `LIBRARY_EC2_INSTANCE_ID` | Mismo `InstanceId` del stack Library |
-| `LIBRARY_ORACLE_CREDENTIALS_SECRET_ARN` | Mismo ARN que usa `library` |
-| `LIBRARY_ORACLE_WALLET_S3_BUCKET` | Mismo bucket que `library` |
-| `LIBRARY_ORACLE_WALLET_S3_KEY` | Misma clave que `library` |
+| `LIBRARY_EC2_INSTANCE_ID` | `InstanceId` del stack Library |
 
-Si `LIBRARY_EC2_INSTANCE_ID` está vacío, el job de Library se omite y solo se despliega a Tertulia.
+Reutiliza las `ORACLE_CREDENTIALS_SECRET_ARN`, `ORACLE_WALLET_S3_BUCKET` y `ORACLE_WALLET_S3_KEY` ya documentadas en ese repo. Si `LIBRARY_EC2_INSTANCE_ID` está vacío, el job de Library se omite y solo se despliega a Tertulia.
 
 ### 5. Desplegar (API → auth → front)
 
 1. Repo **library** → Actions → **Test, publish and deploy API to EC2** → rama `prepare-ecr-ecs` o `main`.
 2. Smoke: `http://IP/books` → JSON array.
-3. Repo **ms-usuarios** → Actions → **Test, publish and deploy ms-usuarios to EC2** (con las variables `LIBRARY_*` seteadas).
+3. Repo **ms-usuarios** → Actions → **Test, publish and deploy ms-usuarios to EC2** (con `LIBRARY_EC2_INSTANCE_ID` seteada).
 4. Smoke auth: `http://IP/auth/login` (405/401/403 o POST con body válido).
 5. Repo **library-ng** → Actions → **Publish and deploy frontend to EC2**.
 6. Abrí `WebsiteUrl` (`http://IP/`). Nginx enruta `/` → front, `/books` → API, `/auth/` → `ms-usuarios`.
